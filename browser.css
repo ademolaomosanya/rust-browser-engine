@@ -1,0 +1,29 @@
+/* ── typography ─────────────────────────────────────────────────────────── */
+a            { color: blue; }
+i, em        { font-style: italic; }
+b, strong    { font-weight: bold; }
+small        { font-size: 90%; }
+big          { font-size: 110%; }
+sup          { font-size: 60%; }
+sub          { font-size: 60%; }
+code, pre    { font-family: Courier; }     /* Ex 6-1 */
+abbr         { font-style: italic; }
+
+/* ── headings ───────────────────────────────────────────────────────────── */
+h1 { font-size: 150%; font-weight: bold; display: block; text-align: center; }
+h2 { font-size: 130%; font-weight: bold; display: block; }
+h3 { font-size: 115%; font-weight: bold; display: block; }
+h4 { font-size: 105%; font-weight: bold; display: block; }
+h5 { font-size: 100%; font-weight: bold; display: block; }
+h6 { font-size:  95%; font-weight: bold; display: block; }
+
+/* ── block-level elements (Ex 6-4: declare display:block in CSS) ─────────── */
+html, body, article, section, nav, aside, header, footer,
+address, p, hr, blockquote, ol, ul, menu, li, dl, dt, dd,
+figure, figcaption, main, div, table, form, fieldset, legend,
+details, summary, hgroup { display: block; }
+pre { display: block; background-color: lightgray; }
+
+/* ── form controls (Ch 8) ───────────────────────────────────────────────── */
+input  { font-weight: normal; font-style: normal; background-color: lightblue; }
+button { font-weight: normal; font-style: normal; background-color: orange; }

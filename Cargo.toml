@@ -1,8 +1,0 @@
-[package]
-name = "mini_browser"
-version = "0.1.0"
-edition = "2024"
-
-[dependencies]
-# For rendering output to a PNG image
-image = "0.25"

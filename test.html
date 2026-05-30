@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html>
+<head>
+  <title>Chapter 6 & 7 — CSS and Navigation</title>
+  <link rel="stylesheet" href="styles.css">
+  <style>
+    /* Ex 6-6: inline stylesheet */
+    .boxed { background-color: #e8f0ff; }
+    em     { color: darkorange !important; }   /* Ex 6-9: !important */
+  </style>
+</head>
+<body>
+
+<nav class="links">[ <a href="https://browser.engineering/">browser.engineering</a> ]</nav>
+
+<h1>CSS &amp; Links</h1>
+
+<p class="lead">This lead paragraph is slightly larger (selector sequence
+<code>p.lead</code>).</p>
+
+<p>Normal text with a <span class="highlight">highlighted span</span>,
+a <span class="warning">warning</span>, and an
+<em>emphasized phrase</em> (orange via !important).</p>
+
+<p class="boxed">This paragraph sits in a light-blue box from the inline
+&lt;style&gt; sheet.</p>
+
+<p>Inline style override:
+<span style="color: magenta">magenta via style attribute</span>.</p>
+
+<p>Try the address bar above, the back/forward buttons, and the "+" to open
+a new tab. Type a search term (not a URL) to search.</p>
+
+<nav id="toc">
+  <ul>
+    <li><a href="#section-a">Section A</a></li>
+    <li><a href="#section-b">Section B</a></li>
+  </ul>
+</nav>
+
+<h2 id="section-a">Section A</h2>
+<p>Content for section A. Click a Contents link to jump here (Ex 7-5).</p>
+
+<h2 id="section-b">Section B</h2>
+<p>Content for section B.</p>
+
+</body>
+</html>

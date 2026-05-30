@@ -1,0 +1,8 @@
+/* External stylesheet loaded via <link rel="stylesheet"> */
+body        { color: #222222; }
+h1          { color: navy; }
+.highlight  { background-color: yellow; }
+.warning    { color: red; font-weight: bold; }
+p.lead      { font-size: 110%; }            /* Ex 6-8 selector sequence */
+nav a       { color: green; }               /* descendant selector */
+code        { background-color: lightgray; }
