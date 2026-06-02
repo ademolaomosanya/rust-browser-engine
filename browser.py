@@ -3,10 +3,13 @@ import ssl
 import gzip
 import time
 import os
+import math
+import base64
 import platform
 import urllib.parse
 import tkinter
 import tkinter.font
+import skia                 # Ch 11: graphics (rasterizes to a bitmap)
 
 try:
     import dukpy            # Ch 9: JavaScript engine (Duktape binding)
@@ -325,18 +328,69 @@ def _input_text(node):
     return "".join(c.text for c in tree_to_list(node, [])
                    if isinstance(c, Text)) if node.children else ""
 
-# ── font cache (Ch 3) ────────────────────────────────────────────────────────
+# ── fonts (Ch 3 API, Ch 11 Skia backend) ─────────────────────────────────────
+# A thin wrapper that keeps the tkinter-style .measure()/.metrics() API the
+# layout code already uses, but is backed by a Skia font for rasterization.
+
+class Font:
+    def __init__(self, skia_font):
+        self.skia_font = skia_font
+        m = skia_font.getMetrics()
+        self._ascent  = -m.fAscent     # Skia ascent is negative (above baseline)
+        self._descent = m.fDescent
+
+    def measure(self, text):
+        return self.skia_font.measureText(text)
+
+    def metrics(self, which=None):
+        d = {"ascent": self._ascent,
+             "descent": self._descent,
+             "linespace": self._ascent + self._descent}
+        return d[which] if which else d
+
 
 FONTS = {}
 
 def get_font(size, weight, style, family=None):
     key = (size, weight, style, family)
     if key not in FONTS:
-        kwargs = dict(size=size, weight=weight, slant=style)
-        if family:
-            kwargs["family"] = family
-        FONTS[key] = tkinter.font.Font(**kwargs)
+        skia_weight = (skia.FontStyle.kBold_Weight if weight == "bold"
+                       else skia.FontStyle.kNormal_Weight)
+        skia_slant  = (skia.FontStyle.kItalic_Slant if style == "italic"
+                       else skia.FontStyle.kUpright_Slant)
+        style_info  = skia.FontStyle(skia_weight,
+                                     skia.FontStyle.kNormal_Width, skia_slant)
+        # family or a sensible default; Courier for monospace requests
+        face_name = family if family else "Arial"
+        typeface  = skia.Typeface(face_name, style_info)
+        FONTS[key] = Font(skia.Font(typeface, size))
     return FONTS[key]
+
+
+# ── Ch 11: color parsing (CSS color → skia color) ────────────────────────────
+
+NAMED_COLORS = {
+    "black": "#000000", "white": "#ffffff", "red": "#ff0000",
+    "green": "#008000", "blue": "#0000ff", "gray": "#808080",
+    "grey": "#808080", "lightgray": "#d3d3d3", "lightgrey": "#d3d3d3",
+    "lightblue": "#add8e6", "orange": "#ffa500", "yellow": "#ffff00",
+    "navy": "#000080", "purple": "#800080", "magenta": "#ff00ff",
+    "darkorange": "#ff8c00", "transparent": "#00000000",
+}
+
+def parse_color(color):
+    if not color:
+        return skia.ColorBLACK
+    if color in NAMED_COLORS:
+        color = NAMED_COLORS[color]
+    if color.startswith("#") and len(color) == 7:
+        r = int(color[1:3], 16); g = int(color[3:5], 16); b = int(color[5:7], 16)
+        return skia.Color(r, g, b)
+    if color.startswith("#") and len(color) == 9:
+        r = int(color[1:3], 16); g = int(color[3:5], 16)
+        b = int(color[5:7], 16); a = int(color[7:9], 16)
+        return skia.Color(r, g, b, a)
+    return skia.ColorBLACK
 
 
 # ── HTML tree nodes (Ch 4) ───────────────────────────────────────────────────
@@ -947,72 +1001,115 @@ class Rect:
         return self.left <= x < self.right and self.top <= y < self.bottom
 
 
+# Each command exposes scalar top/bottom/left/right (for culling & hit-testing)
+# plus a skia.Rect `.rect` (for Blend bounds) and execute(canvas) to rasterize.
+
 class DrawText:
     def __init__(self, x, y, text, font, color="black"):
-        self.left   = x
-        self.top    = y
-        self.text   = text
-        self.font   = font
-        self.color  = color
+        self.left  = x
+        self.top   = y
+        self.text  = text
+        self.font  = font
+        self.color = color
+        self.right  = x + font.measure(text)
         self.bottom = y + font.metrics("linespace")
+        self.rect   = skia.Rect.MakeLTRB(self.left, self.top,
+                                         self.right, self.bottom)
 
-    def execute(self, scroll, canvas):
-        canvas.create_text(
-            self.left, self.top - scroll,
-            text=self.text, font=self.font,
-            anchor="nw", fill=self.color,
-        )
+    def execute(self, canvas):
+        paint = skia.Paint(AntiAlias=True, Color=parse_color(self.color))
+        baseline = self.top + self.font.metrics("ascent")
+        canvas.drawString(self.text, float(self.left), float(baseline),
+                          self.font.skia_font, paint)
 
 
 class DrawRect:
     def __init__(self, x1, y1, x2, y2, color):
-        self.left   = x1
-        self.top    = y1
-        self.right  = x2
-        self.bottom = y2
-        self.color  = color
+        self.left, self.top, self.right, self.bottom = x1, y1, x2, y2
+        self.color = color
+        self.rect  = skia.Rect.MakeLTRB(x1, y1, x2, y2)
 
-    def execute(self, scroll, canvas):
-        canvas.create_rectangle(
-            self.left,  self.top    - scroll,
-            self.right, self.bottom - scroll,
-            fill=self.color, width=0,
-        )
+    def execute(self, canvas):
+        canvas.drawRect(self.rect, skia.Paint(Color=parse_color(self.color)))
+
+
+class DrawRRect:
+    """Ch 11: rounded rectangle (border-radius, clipping masks)."""
+    def __init__(self, x1, y1, x2, y2, radius, color):
+        self.left, self.top, self.right, self.bottom = x1, y1, x2, y2
+        self.color = color
+        self.rect  = skia.Rect.MakeLTRB(x1, y1, x2, y2)
+        self.rrect = skia.RRect.MakeRectXY(self.rect, radius, radius)
+
+    def execute(self, canvas):
+        canvas.drawRRect(self.rrect, skia.Paint(Color=parse_color(self.color)))
 
 
 class DrawOutline:
     """Ch 7: hollow rectangle (border)."""
     def __init__(self, rect, color, thickness=1):
-        self.top    = rect.top
-        self.bottom = rect.bottom
-        self.rect   = rect
-        self.color  = color
-        self.thickness = thickness
+        self.left, self.top  = rect.left, rect.top
+        self.right, self.bottom = rect.right, rect.bottom
+        self.color, self.thickness = color, thickness
+        self.rect = skia.Rect.MakeLTRB(rect.left, rect.top,
+                                       rect.right, rect.bottom)
 
-    def execute(self, scroll, canvas):
-        canvas.create_rectangle(
-            self.rect.left,  self.rect.top    - scroll,
-            self.rect.right, self.rect.bottom - scroll,
-            outline=self.color, width=self.thickness,
-        )
+    def execute(self, canvas):
+        canvas.drawRect(self.rect, skia.Paint(
+            Color=parse_color(self.color), StrokeWidth=self.thickness,
+            Style=skia.Paint.kStroke_Style))
 
 
 class DrawLine:
     """Ch 7: a single line segment."""
     def __init__(self, x1, y1, x2, y2, color, thickness=1):
-        self.top    = min(y1, y2)
-        self.bottom = max(y1, y2)
-        self.x1, self.y1 = x1, y1
-        self.x2, self.y2 = x2, y2
-        self.color     = color
-        self.thickness = thickness
+        self.left, self.top  = min(x1, x2), min(y1, y2)
+        self.right, self.bottom = max(x1, x2), max(y1, y2)
+        self.x1, self.y1, self.x2, self.y2 = x1, y1, x2, y2
+        self.color, self.thickness = color, thickness
+        self.rect = skia.Rect.MakeLTRB(self.left, self.top,
+                                       self.right, self.bottom)
 
-    def execute(self, scroll, canvas):
-        canvas.create_line(
-            self.x1, self.y1 - scroll,
-            self.x2, self.y2 - scroll,
-            fill=self.color, width=self.thickness,
-        )
+    def execute(self, canvas):
+        path = skia.Path().moveTo(self.x1, self.y1).lineTo(self.x2, self.y2)
+        canvas.drawPath(path, skia.Paint(
+            Color=parse_color(self.color), StrokeWidth=self.thickness,
+            Style=skia.Paint.kStroke_Style))
+
+
+# ── Ch 11: visual-effect container commands ──────────────────────────────────
+
+def parse_blend_mode(name):
+    return {
+        "multiply":       skia.BlendMode.kMultiply,
+        "difference":     skia.BlendMode.kDifference,
+        "destination-in": skia.BlendMode.kDstIn,
+        "source-over":    skia.BlendMode.kSrcOver,
+    }.get(name, skia.BlendMode.kSrcOver)
+
+
+class Blend:
+    """opacity + mix-blend-mode applied to a group of child commands."""
+    def __init__(self, opacity, blend_mode, children):
+        self.opacity     = opacity
+        self.blend_mode  = blend_mode
+        self.children    = children
+        self.should_save = bool(blend_mode) or opacity < 1
+        self.rect = skia.Rect.MakeEmpty()
+        for cmd in children:
+            self.rect.join(cmd.rect)
+        self.top, self.left   = self.rect.top(),   self.rect.left()
+        self.bottom, self.right = self.rect.bottom(), self.rect.right()
+
+    def execute(self, canvas):
+        paint = skia.Paint(Alphaf=self.opacity,
+                           BlendMode=parse_blend_mode(self.blend_mode))
+        if self.should_save:
+            canvas.saveLayer(None, paint)
+        for cmd in self.children:
+            cmd.execute(canvas)
+        if self.should_save:
+            canvas.restore()
 
 
 # ── Ch 5 + 6: layout tree ─────────────────────────────────────────────────────
@@ -1362,11 +1459,40 @@ class BlockLayout:
                     cmds.append(DrawText(x, y, word, font, color))
         return cmds
 
+    def self_rect(self):
+        return self.x, self.y, self.x + self.width, self.y + self.height
+
+    def paint_effects(self, cmds):       # Ch 11
+        return paint_visual_effects(self.node, cmds, self.self_rect())
+
+
+def paint_visual_effects(node, cmds, rect):
+    """Ch 11: wrap a subtree's commands in opacity / blend / clip effects."""
+    if not (isinstance(node, Element) and hasattr(node, "style")):
+        return cmds
+    x1, y1, x2, y2 = rect
+    opacity    = float(node.style.get("opacity", "1.0"))
+    blend_mode = node.style.get("mix-blend-mode")
+
+    # overflow: clip — mask children to a (possibly rounded) rectangle
+    if node.style.get("overflow", "visible") == "clip":
+        radius_str = node.style.get("border-radius", "0px")
+        radius = float(radius_str[:-2]) if radius_str.endswith("px") else 0
+        cmds = cmds + [Blend(1.0, "destination-in",
+                             [DrawRRect(x1, y1, x2, y2, radius, "white")])]
+
+    if opacity < 1 or blend_mode:
+        return [Blend(opacity, blend_mode, cmds)]
+    return cmds
+
 
 def paint_tree(layout_obj, display_list):
-    display_list.extend(layout_obj.paint())
+    cmds = layout_obj.paint()
     for child in layout_obj.children:
-        paint_tree(child, display_list)
+        paint_tree(child, cmds)
+    if hasattr(layout_obj, "paint_effects"):
+        cmds = layout_obj.paint_effects(cmds)
+    display_list.extend(cmds)
 
 
 # ── Ch 7: browser chrome ─────────────────────────────────────────────────────
@@ -1426,8 +1552,7 @@ class Chrome:
     def paint(self):
         cmds = []
         # Chrome background
-        cmds.append(DrawRect(Rect(0, 0, WIDTH, self.bottom).left,
-                             0, WIDTH, self.bottom, "white"))
+        cmds.append(DrawRect(0, 0, WIDTH, self.bottom, "white"))
 
         # Tab bar
         for i, tab in enumerate(self.browser.tabs):
@@ -1725,7 +1850,8 @@ class JSContext:
 # ── Ch 7-10: Tab ──────────────────────────────────────────────────────────────
 
 class Tab:
-    def __init__(self, chrome_height):
+    def __init__(self, browser, chrome_height):
+        self.browser = browser          # Ch 12: back-reference for scheduling
         self.chrome_height = chrome_height
         self.scroll  = 0
         self.url     = None
@@ -1737,7 +1863,8 @@ class Tab:
         self.focus   = None  # Ch 8: focused input element
         self.rules   = []    # active stylesheet rules
         self.js      = None  # Ch 9: JSContext
-        self.allowed_origins = None   # Ch 10: CSP
+        self.allowed_origins = None     # Ch 10: CSP
+        self.needs_render = False       # Ch 12: dirty bit
 
     # ── loading ───────────────────────────────────────────────────────────────
 
@@ -1810,6 +1937,7 @@ class Tab:
                         if code.strip():
                             self.js.run("<inline>", code)
 
+        self.set_needs_render()
         self.render()
 
         # Ex 7-5: scroll to fragment
@@ -1822,13 +1950,39 @@ class Tab:
         return self.allowed_origins is None or \
             url.origin() in self.allowed_origins
 
+    # ── Ch 12: rendering pipeline + dirty bits ──────────────────────────────────
+
+    def set_needs_render(self):
+        self.needs_render = True
+        if self.browser:
+            self.browser.set_needs_animation_frame(self)
+
     def render(self):
-        """Ch 8: re-run style → layout → paint without re-downloading."""
+        """Ch 8/12: style → layout → paint, but only when the DOM is dirty."""
+        if not self.needs_render:
+            return
         style(self.nodes, sorted(self.rules, key=cascade_priority))
         self.document = DocumentLayout(self.nodes, WIDTH)
         self.document.layout()
         self.display_list = []
         paint_tree(self.document, self.display_list)
+        self.needs_render = False
+        if self.browser:
+            self.browser.set_needs_raster_and_draw()
+
+    def run_animation_frame(self):
+        """Ch 12: run requestAnimationFrame callbacks, then render."""
+        if self.js is not None:
+            try:
+                self.js.interp.evaljs("__runRAFHandlers()")
+            except Exception as e:
+                print("rAF error:", e)
+        self.render()
+
+    def raster(self, canvas):
+        """Ch 11: execute this tab's display list onto a Skia canvas."""
+        for cmd in self.display_list:
+            cmd.execute(canvas)
 
     # ── Ex 7-5: fragment scrolling ────────────────────────────────────────────
 
@@ -1908,7 +2062,7 @@ class Tab:
                     node.attributes["value"] = ""
                     self.focus = node
                     node.is_focused = True
-                self.render()
+                self.set_needs_render()
                 return
             elif isinstance(node, Element) and node.tag == "button":
                 if self.js and self.js.dispatch_event("click", node):
